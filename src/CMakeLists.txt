@@ -138,12 +138,16 @@ if(TARGET litehtml)
         set(_EXCLUDE EXCLUDE_FROM_ALL)
       endif()
       set(_DEVEL_COMPONENT COMPONENT ${QLITEHTML_DEVEL_COMPONENT} ${_EXCLUDE})
-      set(_NAMELINK NAMELINK_SKIP)
-      install(TARGETS qlitehtml
-        LIBRARY
-        DESTINATION "${QLITEHTML_LIBRARY_PATH}"
-        NAMELINK_ONLY
-        ${_DEVEL_COMPONENT})
+      if(NOT APPLE)
+        set(_NAMELINK NAMELINK_SKIP)
+      endif()
+      if (_NAMELINK)
+        install(TARGETS qlitehtml
+          LIBRARY
+          DESTINATION "${QLITEHTML_LIBRARY_PATH}"
+          NAMELINK_ONLY
+          ${_DEVEL_COMPONENT})
+      endif()
       if(DEFINED QLITEHTML_HEADER_PATH)
         install(
           FILES ${PUBLIC_HEADERS}
