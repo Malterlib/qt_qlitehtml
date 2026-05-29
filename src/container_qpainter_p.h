@@ -17,6 +17,8 @@
 #include <litehtml/types.h>
 #include <unordered_map>
 
+QT_BEGIN_NAMESPACE
+
 class Selection
 {
 public:
@@ -139,3 +141,5 @@ class DocumentContainerContextPrivate
 public:
     QString masterCss;
 };
+
+QT_END_NAMESPACE

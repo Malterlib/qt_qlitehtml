@@ -15,6 +15,8 @@
 #include <QtPrintSupport/qprinter.h>
 #endif
 
+QT_BEGIN_NAMESPACE
+
 const int kScrollBarStep = 40;
 
 // copied from include/litehtml/master_css.h
@@ -787,3 +789,5 @@ QRect QLiteHtmlWidget::fromVirtual(const QRect &r) const
                   int(r.height() * d->zoomFactor + 0.5) + 1};
     return {tl, s};
 }
+
+QT_END_NAMESPACE

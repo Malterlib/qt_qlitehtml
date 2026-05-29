@@ -25,6 +25,8 @@
 #include <algorithm>
 #include <queue>
 
+QT_BEGIN_NAMESPACE
+
 const int kDragDistance = 5;
 
 using Font = QFont;
@@ -1506,3 +1508,5 @@ void DocumentContainerContext::setMasterStyleSheet(const QString &css)
 {
     d->masterCss = css;
 }
+
+QT_END_NAMESPACE

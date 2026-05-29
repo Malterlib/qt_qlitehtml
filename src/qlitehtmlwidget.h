@@ -12,6 +12,8 @@ QT_FORWARD_DECLARE_CLASS(QPrinter)
 
 #include <functional>
 
+QT_BEGIN_NAMESPACE
+
 class QLiteHtmlWidgetPrivate;
 
 class QLITEHTML_EXPORT QLiteHtmlWidget : public QAbstractScrollArea
@@ -81,3 +83,5 @@ private:
 
     QLiteHtmlWidgetPrivate *d;
 };
+
+QT_END_NAMESPACE
