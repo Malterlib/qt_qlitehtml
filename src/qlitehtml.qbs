@@ -114,6 +114,11 @@ Product {
         }
     }
 
+    Properties {
+        condition: qbs.toolchain.contains("msvc")
+        cpp.cxxFlags: outer.concat(["/permissive-", "/utf-8"])
+    }
+
     Group {
         condition: buildLib
         name: "litehtml sources"
