@@ -30,7 +30,7 @@
             "pkg:github/litehtml/litehtml@v$<VERSION>"
         ],
         "Comment": "No relevant CPE found",
-        "Version": "0.9",
+        "Version": "0.10",
         "LicenseId": "BSD-3-Clause",
         "License": "BSD 3-Clause \"New\" or \"Revised\" License",
         "LicenseFile": "litehtml/LICENSE",
