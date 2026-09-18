@@ -530,6 +530,9 @@ litehtml::uint_ptr DocumentContainerPrivate::create_font(const litehtml::font_de
         fm->descent = metrics.descent();
         fm->x_height = metrics.xHeight();
         fm->draw_spaces = true;
+        // The same values as used by the litehtml built-in containers.
+        fm->sub_shift = descr.size / 5;
+        fm->super_shift = descr.size / 3;
     }
     return reinterpret_cast<litehtml::uint_ptr>(font);
 }
