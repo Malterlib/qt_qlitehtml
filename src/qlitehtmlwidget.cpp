@@ -424,6 +424,9 @@ QLiteHtmlWidget::QLiteHtmlWidget(QWidget *parent)
                  Qt::QueuedConnection);
     });
     d->documentContainer.setClipboardCallback([this](bool yes) { emit copyAvailable(yes); });
+    d->documentContainer.setRepaintCallback([this](const QRect &documentRect) {
+        viewport()->update(fromVirtual(documentRect.translated(-scrollPosition())));
+    });
 
     // TODO adapt mastercss to palette (default text & background color)
     d->context.setMasterStyleSheet(master_css);

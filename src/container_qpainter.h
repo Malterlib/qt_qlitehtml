@@ -122,6 +122,11 @@ public: // outside API
     using ClipboardCallback = std::function<void(bool)>;
     void setClipboardCallback(const ClipboardCallback &callback);
 
+    // called with an area in document space that needs to be redrawn,
+    // e.g. because an animated image advanced to the next frame
+    using RepaintCallback = std::function<void(QRect)>;
+    void setRepaintCallback(const RepaintCallback &callback);
+
     int withFixedElementPosition(int y, const std::function<void()> &action);
 
 private:

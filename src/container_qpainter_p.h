@@ -7,6 +7,11 @@
 
 #include <litehtml.h>
 
+#include <QBuffer>
+#include <QByteArray>
+#include <QElapsedTimer>
+#include <QMovie>
+#include <QObject>
 #include <QPaintDevice>
 #include <QPixmap>
 #include <QPoint>
@@ -15,6 +20,7 @@
 #include <QVector>
 
 #include <litehtml/types.h>
+#include <memory>
 #include <unordered_map>
 
 QT_BEGIN_NAMESPACE
@@ -44,6 +50,29 @@ public:
     QPoint selectionStartDocumentPos;
     Mode mode = Mode::Free;
     bool isSelecting = false;
+};
+
+// An image that has more than one frame, e.g. an animated GIF or WebP.
+// The frames are decoded on demand by QMovie, which needs the encoded data to stay alive.
+class AnimatedImage
+{
+public:
+    QByteArray data; // must outlive buffer, which must outlive movie
+    std::unique_ptr<QBuffer> buffer;
+    std::unique_ptr<QMovie> movie;
+
+    // areas in document space where the image was drawn, used for repainting it
+    QVector<QRect> rects;
+    // runs while a frame change was advertised via the repaint callback but the image was not
+    // drawn since. If that takes too long, nobody is interested in the animation (scrolled out
+    // of view, widget hidden, ...) and it is paused until the image is drawn again.
+    QElapsedTimer pendingRepaint;
+};
+
+// std::hash has no specialization for QUrl, so unordered containers need an explicit hasher
+struct QUrlHash
+{
+    std::size_t operator()(const QUrl &url) const noexcept { return qHash(url); }
 };
 
 struct Index
@@ -117,7 +146,15 @@ public: // document_container API
     void get_media_features(litehtml::media_features &media) const override;
     void get_language(litehtml::string &language, litehtml::string &culture) const override;
 
+    QPixmap getPixmap(const QUrl &url);
     QPixmap getPixmap(const QString &imageUrl, const QString &baseUrl);
+    QPixmap getImageFrame(const QString &imageUrl,
+                          const QString &baseUrl,
+                          const QRect &documentRect);
+    void loadAnimation(const QUrl &url, const QByteArray &data);
+    AnimatedImage *animationForUrl(const QUrl &url) const;
+    void animationDrawn(AnimatedImage *animation, const QRect &documentRect);
+    void animationFrameChanged(const QUrl &url);
     QString serifFont() const;
     QString sansSerifFont() const;
     QString monospaceFont() const;
@@ -139,12 +176,16 @@ public: // document_container API
     QByteArray m_defaultFontFamilyName = m_defaultFont.family().toUtf8();
     bool m_antialias = true;
     QHash<QUrl, QPixmap> m_pixmaps;
+    std::unordered_map<QUrl, std::unique_ptr<AnimatedImage>, QUrlHash> m_animations;
+    // context object for the QMovie connections, so they die with this container
+    QObject m_animationContext;
     Selection m_selection;
     DocumentContainer::DataCallback m_dataCallback;
     DocumentContainer::CursorCallback m_cursorCallback;
     DocumentContainer::LinkCallback m_linkCallback;
     DocumentContainer::PaletteCallback m_paletteCallback;
     DocumentContainer::ClipboardCallback m_clipboardCallback;
+    DocumentContainer::RepaintCallback m_repaintCallback;
     bool m_blockLinks = false;
 };
 

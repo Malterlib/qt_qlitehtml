@@ -14,6 +14,7 @@
 #include <QFontDatabase>
 #include <QFontMetrics>
 #include <QGuiApplication>
+#include <QImageReader>
 #include <QLoggingCategory>
 #include <QPainter>
 #include <QPalette>
@@ -28,6 +29,9 @@
 QT_BEGIN_NAMESPACE
 
 const int kDragDistance = 5;
+// how long a repaint requested for a new animation frame may go unserved before the animation
+// is considered invisible and is paused
+const int kAnimationRepaintTimeoutMs = 500;
 
 using Font = QFont;
 using Context = QPainter;
@@ -603,8 +607,9 @@ void DocumentContainerPrivate::draw_list_marker(litehtml::uint_ptr hdc,
             qWarning(log) << "list marker of type" << marker.marker_type << "not supported";
         }
     } else {
-        const QPixmap pixmap = getPixmap(QString::fromStdString(marker.image),
-                                         QString::fromUtf8(marker.baseurl));
+        const QPixmap pixmap = getImageFrame(QString::fromStdString(marker.image),
+                                             QString::fromUtf8(marker.baseurl),
+                                             toQRect(marker.pos).translated(m_scrollPosition));
         painter->drawPixmap(toQRectF(marker.pos), pixmap, QRectF(pixmap.rect()));
     }
 }
@@ -620,9 +625,81 @@ void DocumentContainerPrivate::load_image(const char *src, const char *baseurl, 
     if (m_pixmaps.contains(url))
         return;
 
+    const QByteArray data = m_dataCallback(url);
     QPixmap pixmap;
-    pixmap.loadFromData(m_dataCallback(url));
+    pixmap.loadFromData(data);
     m_pixmaps.insert(url, pixmap);
+    loadAnimation(url, data);
+}
+
+void DocumentContainerPrivate::loadAnimation(const QUrl &url, const QByteArray &data)
+{
+    {   // only images with more than one frame are handled by a QMovie
+        QBuffer probeBuffer;
+        probeBuffer.setData(data);
+        probeBuffer.open(QIODevice::ReadOnly);
+        const QImageReader probe(&probeBuffer);
+        if (!probe.supportsAnimation() || probe.imageCount() <= 1)
+            return;
+    }
+
+    auto animation = std::make_unique<AnimatedImage>();
+    animation->data = data;
+    animation->buffer = std::make_unique<QBuffer>(&animation->data);
+    if (!animation->buffer->open(QIODevice::ReadOnly))
+        return;
+    animation->movie = std::make_unique<QMovie>(animation->buffer.get());
+    if (!animation->movie->isValid())
+        return;
+    QObject::connect(animation->movie.get(), &QMovie::frameChanged, &m_animationContext,
+                     [this, url] { animationFrameChanged(url); });
+    qDebug(log) << "load_image: animation with" << animation->movie->frameCount()
+                << "frames for" << url;
+    m_animations.emplace(url, std::move(animation));
+}
+
+AnimatedImage *DocumentContainerPrivate::animationForUrl(const QUrl &url) const
+{
+    const auto it = m_animations.find(url);
+    return it == m_animations.end() ? nullptr : it->second.get();
+}
+
+// Registers the area where an animation was drawn, and makes sure that it is running.
+// Animations are only started when they are actually painted, and paused again as soon as the
+// repaints that they request do not result in them being painted anymore.
+void DocumentContainerPrivate::animationDrawn(AnimatedImage *animation, const QRect &documentRect)
+{
+    animation->pendingRepaint.invalidate();
+    if (!animation->rects.contains(documentRect))
+        animation->rects.append(documentRect);
+    if (!m_repaintCallback) // e.g. when printing
+        return;
+    QMovie *movie = animation->movie.get();
+    if (movie->state() == QMovie::NotRunning)
+        movie->start();
+    else if (movie->state() == QMovie::Paused)
+        movie->setPaused(false);
+}
+
+void DocumentContainerPrivate::animationFrameChanged(const QUrl &url)
+{
+    AnimatedImage *animation = animationForUrl(url);
+    if (!animation || !m_repaintCallback)
+        return;
+    // The repaints that we requested for the previous frames were not served for a while, so
+    // nobody is looking at the animation and we stop wasting cycles on decoding it. Note that
+    // the timer only runs while a repaint is pending, so this is independent of the frame rate
+    // of the animation. Drawing the image starts the animation again.
+    if (animation->pendingRepaint.isValid()) {
+        if (animation->pendingRepaint.hasExpired(kAnimationRepaintTimeoutMs)) {
+            animation->movie->setPaused(true);
+            return;
+        }
+    } else {
+        animation->pendingRepaint.start();
+    }
+    for (const QRect &rect : std::as_const(animation->rects))
+        m_repaintCallback(rect);
 }
 
 void DocumentContainerPrivate::get_image_size(const char *src,
@@ -773,7 +850,10 @@ void DocumentContainerPrivate::draw_image(litehtml::uint_ptr hdc,
     auto painter = toQPainter(hdc);
     painter->save();
     applyBackgroundLayerClip(painter, layer);
-    const QPixmap pixmap = getPixmap(QString::fromStdString(url), QString::fromStdString(base_url));
+    // the layer boxes are in viewport space, the repainting is done in document space
+    const QPixmap pixmap = getImageFrame(QString::fromStdString(url),
+                                         QString::fromStdString(base_url),
+                                         toQRect(layer.border_box).translated(m_scrollPosition));
     const QRectF originRect = toQRectF(layer.origin_box);
     const QRectF borderBox = toQRectF(layer.border_box);
     if (layer.repeat == litehtml::background_repeat_no_repeat) {
@@ -1008,6 +1088,7 @@ void DocumentContainer::setScrollPosition(const QPoint &pos)
 void DocumentContainer::setDocument(const QByteArray &data, DocumentContainerContext *context)
 {
     d->m_pixmaps.clear();
+    d->m_animations.clear();
     d->clearSelection();
     d->m_document = litehtml::document::createFromString(data.constData(),
                                                          d.get(),
@@ -1033,6 +1114,8 @@ QString DocumentContainer::baseUrl() const
 void DocumentContainer::render(int width, int height)
 {
     d->m_clientRect = {0, 0, width, height};
+    for (const auto &[url, animation] : d->m_animations)
+        animation->rects.clear();
     if (!d->m_document)
         return;
     d->m_document->render(width);
@@ -1431,6 +1514,11 @@ void DocumentContainer::setClipboardCallback(const DocumentContainer::ClipboardC
     d->m_clipboardCallback = callback;
 }
 
+void DocumentContainer::setRepaintCallback(const DocumentContainer::RepaintCallback &callback)
+{
+    d->m_repaintCallback = callback;
+}
+
 static litehtml::element::ptr elementForY(int y, const litehtml::element::ptr &element)
 {
     if (!element)
@@ -1462,14 +1550,33 @@ int DocumentContainer::withFixedElementPosition(int y, const std::function<void(
     return -1;
 }
 
-QPixmap DocumentContainerPrivate::getPixmap(const QString &imageUrl, const QString &baseUrl)
+QPixmap DocumentContainerPrivate::getPixmap(const QUrl &url)
 {
-    const QUrl url = resolveUrl(imageUrl, baseUrl);
     if (!m_pixmaps.contains(url)) {
         qWarning(log) << "getPixmap: pixmap not loaded for" << url;
         return {};
     }
     return m_pixmaps.value(url);
+}
+
+QPixmap DocumentContainerPrivate::getPixmap(const QString &imageUrl, const QString &baseUrl)
+{
+    return getPixmap(resolveUrl(imageUrl, baseUrl));
+}
+
+// Returns the pixmap to draw at documentRect, which is the current frame for animated images.
+QPixmap DocumentContainerPrivate::getImageFrame(const QString &imageUrl,
+                                                const QString &baseUrl,
+                                                const QRect &documentRect)
+{
+    const QUrl url = resolveUrl(imageUrl, baseUrl);
+    if (AnimatedImage *animation = animationForUrl(url)) {
+        animationDrawn(animation, documentRect);
+        const QPixmap frame = animation->movie->currentPixmap();
+        if (!frame.isNull())
+            return frame;
+    }
+    return getPixmap(url);
 }
 
 QString DocumentContainerPrivate::serifFont() const
