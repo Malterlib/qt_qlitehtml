@@ -6,10 +6,12 @@
 #include "container_qpainter.h"
 
 #include <QDebug>
+#include <QHelpEvent>
 #include <QPaintEvent>
 #include <QPainter>
 #include <QScrollBar>
 #include <QStyle>
+#include <QToolTip>
 
 #if QLITEHTML_HAS_QPRINTER
 #include <QtPrintSupport/qprinter.h>
@@ -667,6 +669,24 @@ void QLiteHtmlWidget::mouseDoubleClickEvent(QMouseEvent *event)
     for (const QRect &r : areas) {
         viewport()->update(fromVirtual(r.translated(-scrollPosition())));
     }
+}
+
+bool QLiteHtmlWidget::viewportEvent(QEvent *event)
+{
+    if (event->type() == QEvent::ToolTip) {
+        auto helpEvent = static_cast<QHelpEvent *>(event);
+        QPoint viewportPos;
+        QPoint pos;
+        htmlPos(helpEvent->pos(), &viewportPos, &pos);
+        if (d->documentContainer.isAnimationAt(pos)) {
+            QToolTip::showText(helpEvent->globalPos(), tr("Play or pause the animation."), viewport());
+        } else {
+            QToolTip::hideText();
+            event->ignore();
+        }
+        return true;
+    }
+    return QAbstractScrollArea::viewportEvent(event);
 }
 
 void QLiteHtmlWidget::leaveEvent(QEvent *event)

@@ -24,6 +24,7 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <cmath>
 #include <queue>
 
 QT_BEGIN_NAMESPACE
@@ -32,6 +33,8 @@ const int kDragDistance = 5;
 // how long a repaint requested for a new animation frame may go unserved before the animation
 // is considered invisible and is paused
 const int kAnimationRepaintTimeoutMs = 500;
+const qreal kAnimationIndicatorMaxSize = 48;
+const qreal kAnimationIndicatorMinSize = 20;
 
 using Font = QFont;
 using Context = QPainter;
@@ -664,6 +667,38 @@ AnimatedImage *DocumentContainerPrivate::animationForUrl(const QUrl &url) const
     return it == m_animations.end() ? nullptr : it->second.get();
 }
 
+AnimatedImage *DocumentContainerPrivate::animationAt(const QPoint &documentPos) const
+{
+    for (const auto &[url, animation] : m_animations) {
+        for (const QRect &rect : std::as_const(animation->rects)) {
+            if (rect.contains(documentPos))
+                return animation.get();
+        }
+    }
+    return nullptr;
+}
+
+QVector<QRect> DocumentContainerPrivate::toggleAnimationAt(const QPoint &documentPos)
+{
+    AnimatedImage *animation = animationAt(documentPos);
+    if (!animation || !m_repaintCallback)
+        return {};
+    animation->playing = !animation->playing;
+    QMovie *movie = animation->movie.get();
+    if (animation->playing) {
+        animation->pendingRepaint.invalidate();
+        if (animation->started) {
+            movie->setPaused(false);
+        } else {
+            animation->started = true;
+            movie->start();
+        }
+    } else {
+        movie->setPaused(true);
+    }
+    return animation->rects;
+}
+
 // Registers the area where an animation was drawn, and makes sure that it is running.
 // Animations are only started when they are actually painted, and paused again as soon as the
 // repaints that they request do not result in them being painted anymore.
@@ -672,13 +707,35 @@ void DocumentContainerPrivate::animationDrawn(AnimatedImage *animation, const QR
     animation->pendingRepaint.invalidate();
     if (!animation->rects.contains(documentRect))
         animation->rects.append(documentRect);
-    if (!m_repaintCallback) // e.g. when printing
+    if (!m_repaintCallback || !animation->playing)
         return;
     QMovie *movie = animation->movie.get();
     if (movie->state() == QMovie::NotRunning)
         movie->start();
     else if (movie->state() == QMovie::Paused)
         movie->setPaused(false);
+}
+
+void DocumentContainerPrivate::drawAnimationIndicator(QPainter *painter, const QRectF &rect) const
+{
+    const qreal size = qMin(kAnimationIndicatorMaxSize, qMin(rect.width(), rect.height()) * 0.4);
+    if (size < kAnimationIndicatorMinSize)
+        return;
+    const QRectF circle(rect.center() - QPointF(size / 2, size / 2), QSizeF(size, size));
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing, m_antialias);
+    painter->setPen(QPen(QColor(255, 255, 255, 200), size / 16));
+    painter->setBrush(QColor(0, 0, 0, 120));
+    painter->drawEllipse(circle);
+    const QPointF center = circle.center();
+    const qreal cornerDistance = size * 0.28;
+    const qreal halfSide = cornerDistance * std::sqrt(3.) / 2;
+    painter->setPen(Qt::NoPen);
+    painter->setBrush(QColor(255, 255, 255, 220));
+    painter->drawPolygon(QPolygonF({center + QPointF(cornerDistance, 0),
+                                    center + QPointF(-cornerDistance / 2, halfSide),
+                                    center + QPointF(-cornerDistance / 2, -halfSide)}));
+    painter->restore();
 }
 
 void DocumentContainerPrivate::animationFrameChanged(const QUrl &url)
@@ -850,9 +907,9 @@ void DocumentContainerPrivate::draw_image(litehtml::uint_ptr hdc,
     auto painter = toQPainter(hdc);
     painter->save();
     applyBackgroundLayerClip(painter, layer);
+    const QUrl imageUrl = resolveUrl(QString::fromStdString(url), QString::fromStdString(base_url));
     // the layer boxes are in viewport space, the repainting is done in document space
-    const QPixmap pixmap = getImageFrame(QString::fromStdString(url),
-                                         QString::fromStdString(base_url),
+    const QPixmap pixmap = getImageFrame(imageUrl,
                                          toQRect(layer.border_box).translated(m_scrollPosition));
     const QRectF originRect = toQRectF(layer.origin_box);
     const QRectF borderBox = toQRectF(layer.border_box);
@@ -869,6 +926,10 @@ void DocumentContainerPrivate::draw_image(litehtml::uint_ptr hdc,
         }
     } else {
         qWarning(log) << "unsupported background repeat" << layer.repeat;
+    }
+    if (AnimatedImage *animation = animationForUrl(imageUrl)) {
+        if (m_repaintCallback && !animation->playing)
+            drawAnimationIndicator(painter, originRect);
     }
     painter->restore();
 }
@@ -994,6 +1055,7 @@ void DocumentContainerPrivate::link(const std::shared_ptr<litehtml::document> &d
 void DocumentContainerPrivate::on_anchor_click(const char *url, const litehtml::element::ptr &el)
 {
     Q_UNUSED(el)
+    m_linkActivated = true;
     if (!m_blockLinks)
         m_linkCallback(resolveUrl(QString::fromUtf8(url), m_baseUrl));
 }
@@ -1274,7 +1336,15 @@ QVector<QRect> DocumentContainer::mouseReleaseEvent(const QPoint &documentPos,
             redrawRects.append(toQRect(box));
     }
     d->m_blockLinks = false;
+    if (!d->m_linkActivated && !d->m_selection.isValid())
+        redrawRects += d->toggleAnimationAt(documentPos);
+    d->m_linkActivated = false;
     return redrawRects;
+}
+
+bool DocumentContainer::isAnimationAt(const QPoint &documentPos) const
+{
+    return d->animationAt(documentPos) != nullptr;
 }
 
 QVector<QRect> DocumentContainer::mouseDoubleClickEvent(const QPoint &documentPos,
@@ -1565,18 +1635,24 @@ QPixmap DocumentContainerPrivate::getPixmap(const QString &imageUrl, const QStri
 }
 
 // Returns the pixmap to draw at documentRect, which is the current frame for animated images.
+QPixmap DocumentContainerPrivate::getImageFrame(const QUrl &url, const QRect &documentRect)
+{
+    if (AnimatedImage *animation = animationForUrl(url)) {
+        animationDrawn(animation, documentRect);
+        if (animation->started) {
+            const QPixmap frame = animation->movie->currentPixmap();
+            if (!frame.isNull())
+                return frame;
+        }
+    }
+    return getPixmap(url);
+}
+
 QPixmap DocumentContainerPrivate::getImageFrame(const QString &imageUrl,
                                                 const QString &baseUrl,
                                                 const QRect &documentRect)
 {
-    const QUrl url = resolveUrl(imageUrl, baseUrl);
-    if (AnimatedImage *animation = animationForUrl(url)) {
-        animationDrawn(animation, documentRect);
-        const QPixmap frame = animation->movie->currentPixmap();
-        if (!frame.isNull())
-            return frame;
-    }
-    return getPixmap(url);
+    return getImageFrame(resolveUrl(imageUrl, baseUrl), documentRect);
 }
 
 QString DocumentContainerPrivate::serifFont() const

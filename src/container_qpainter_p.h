@@ -61,6 +61,9 @@ public:
     std::unique_ptr<QBuffer> buffer;
     std::unique_ptr<QMovie> movie;
 
+    bool playing = false;
+    bool started = false;
+
     // areas in document space where the image was drawn, used for repainting it
     QVector<QRect> rects;
     // runs while a frame change was advertised via the repaint callback but the image was not
@@ -151,10 +154,14 @@ public: // document_container API
     QPixmap getImageFrame(const QString &imageUrl,
                           const QString &baseUrl,
                           const QRect &documentRect);
+    QPixmap getImageFrame(const QUrl &url, const QRect &documentRect);
     void loadAnimation(const QUrl &url, const QByteArray &data);
     AnimatedImage *animationForUrl(const QUrl &url) const;
+    AnimatedImage *animationAt(const QPoint &documentPos) const;
+    QVector<QRect> toggleAnimationAt(const QPoint &documentPos);
     void animationDrawn(AnimatedImage *animation, const QRect &documentRect);
     void animationFrameChanged(const QUrl &url);
+    void drawAnimationIndicator(QPainter *painter, const QRectF &rect) const;
     QString serifFont() const;
     QString sansSerifFont() const;
     QString monospaceFont() const;
@@ -187,6 +194,7 @@ public: // document_container API
     DocumentContainer::ClipboardCallback m_clipboardCallback;
     DocumentContainer::RepaintCallback m_repaintCallback;
     bool m_blockLinks = false;
+    bool m_linkActivated = false;
 };
 
 class DocumentContainerContextPrivate

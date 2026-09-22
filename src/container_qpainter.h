@@ -82,6 +82,8 @@ public: // outside API
     QVector<QRect> mouseReleaseEvent(const QPoint &documentPos,
                                      const QPoint &viewportPos,
                                      Qt::MouseButton button);
+    bool isAnimationAt(const QPoint &documentPos) const;
+
     QVector<QRect> mouseDoubleClickEvent(const QPoint &documentPos,
                                          const QPoint &viewportPos,
                                          Qt::MouseButton button);
