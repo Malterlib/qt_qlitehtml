@@ -32,6 +32,16 @@ if(NOT TARGET litehtml AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/litehtml/
 
     add_subdirectory(3rdparty/litehtml EXCLUDE_FROM_ALL)
 
+    # litehtml uses exceptions internally, so make sure they are enabled
+    # even if the parent project disables them globally
+    # TODO: Remove once litehtml enables them itself:
+    #       https://github.com/litehtml/litehtml/pull/494
+    if (MSVC)
+      target_compile_options(litehtml PRIVATE /EHsc)
+    else()
+      target_compile_options(litehtml PRIVATE -fexceptions)
+    endif()
+
     # suppress compiler warnings from litehtml
     set_target_properties(
       litehtml
